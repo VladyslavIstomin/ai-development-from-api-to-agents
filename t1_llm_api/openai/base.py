@@ -1,4 +1,6 @@
 from abc import ABC
+from commons.models.message import Message
+from commons.models.role import Role
 
 from t1_llm_api.base_client import AIClient
 
@@ -31,4 +33,15 @@ class BaseOpenAIClient(AIClient, ABC):
         # Make validation for `api_key` (the same as in parent class)
         # Call to __init__ of super class
         # The `api_key` should be formatted according to Open AI specification
-        raise NotImplementedError
+        if not api_key or api_key.strip() == "":
+            raise ValueError("API key cannot be null or empty")
+        super().__init__(
+            endpoint=endpoint,
+            model_name=model_name,
+            api_key=f"Bearer {api_key}",
+            system_prompt=system_prompt
+        )
+
+    def _prepare_messages(self, messages: list[Message]) -> list[dict]:
+        system_message = Message(role=Role.SYSTEM, content=self._system_prompt)
+        return [m.to_dict() for m in [system_message, *messages]]

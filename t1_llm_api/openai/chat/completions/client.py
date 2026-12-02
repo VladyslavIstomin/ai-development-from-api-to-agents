@@ -34,7 +34,14 @@ class OpenAIClient(BaseOpenAIClient):
         # Add OpenAI and AsyncOpenAI clients https://github.com/openai/openai-python?tab=readme-ov-file#usage
         # (In readme you can find samples with both of these clients)
         # Useful link with request/response samples https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create
-        raise NotImplementedError
+        super().__init__(
+            endpoint,
+            model_name,
+            system_prompt,
+            api_key
+        )
+        self._client = OpenAI(api_key=api_key)
+        self._async_client = AsyncOpenAI(api_key=api_key)
 
     def response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -56,7 +63,13 @@ class OpenAIClient(BaseOpenAIClient):
         # - Call client
         # - Print response to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        completion = self._client.chat.completions.create(
+            model=self._model_name,
+            messages=self._prepare_messages(messages),
+        )
+        text = completion.choices[0].message.content
+        print(text)
+        return Message(role=Role.ASSISTANT, content=text)
 
     async def stream_response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -82,4 +95,16 @@ class OpenAIClient(BaseOpenAIClient):
         # - Handle stream with chunks
         # - Print response to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        completion = await self._async_client.chat.completions.create(
+            model=self._model_name,
+            messages=self._prepare_messages(messages),
+            stream=True,
+        )
+        contents = []
+        async for chunk in completion:
+            if chunk.choices and chunk.choices[0].delta.content:
+                delta = chunk.choices[0].delta.content
+                print(delta, end="", flush=True)
+                contents.append(delta)
+        print()
+        return Message(role=Role.ASSISTANT, content="".join(contents))

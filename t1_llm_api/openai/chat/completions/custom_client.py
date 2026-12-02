@@ -43,7 +43,21 @@ class CustomOpenAIClient(BaseOpenAIClient):
         # - Parse response
         # - Print response to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        headers = {"Content-Type": "application/json", "Authorization": self._api_key}
+        json_body = {
+            "model": self._model_name,
+            "messages": self._prepare_messages(messages),
+        }
+        response = requests.post(self._endpoint, json=json_body, headers=headers)
+        if response.status_code != 200:
+            raise Exception(f"HTTP status code: {response.status_code}, message: {response.text}")
+        result = response.json()
+
+        if not result["choices"]:
+            raise ValueError("Empty choices in response")
+        content = result["choices"][0]["message"]["content"]
+        print(content)
+        return Message(content=content, role=Role.ASSISTANT)
 
     async def stream_response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -73,4 +87,35 @@ class CustomOpenAIClient(BaseOpenAIClient):
         # - Parse response
         # - Print chunks to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        headers = {"Content-Type": "application/json", "Authorization": self._api_key}
+        json_body = {
+            "model": self._model_name,
+            "messages": self._prepare_messages(messages),
+            "stream": True,
+        }
+        contents = []
+        async with aiohttp.ClientSession() as session:
+            async with session.post(self._endpoint, json=json_body, headers=headers) as response:
+                if response.status != 200:
+                    raise Exception(f"HTTP status code: {response.status}, message: {await response.text()}")
+
+                # SSE: строки вида `data: {json}`, между событиями пустые строки, в конце `data: [DONE]`
+                async for raw_line in response.content:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data = line[len("data:"):].strip()
+                    if data == "[DONE]":
+                        break
+
+                    chunk = json.loads(data)
+                    # В служебных чанках `choices` может быть пустым, а `delta.content` отсутствовать/быть None
+                    if not chunk.get("choices"):
+                        continue
+                    delta = chunk["choices"][0].get("delta", {}).get("content")
+                    if delta:
+                        print(delta, end="", flush=True)
+                        contents.append(delta)
+        print()
+        return Message(role=Role.ASSISTANT, content="".join(contents))
+
