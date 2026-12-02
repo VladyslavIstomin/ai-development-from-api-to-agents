@@ -16,6 +16,34 @@ class CustomGeminiAIClient(AIClient):
     and handle its Server-Sent Events (SSE) streaming format.
     """
 
+    @staticmethod
+    def _prepare_contents(messages: list[Message]) -> list[dict]:
+        # Gemini: роль ассистента называется "model", текст лежит в списке parts
+        return [
+            {
+                "role": "model" if m.role == Role.ASSISTANT else "user",
+                "parts": [{"text": m.content}],
+            }
+            for m in messages
+        ]
+
+    def _build_request(self, messages: list[Message]) -> tuple[dict, dict]:
+        headers = {"x-goog-api-key": self._api_key, "Content-Type": "application/json"}
+        body = {
+            "contents": self._prepare_contents(messages),
+            "system_instruction": {"parts": [{"text": self._system_prompt}]},
+        }
+        return headers, body
+
+    @staticmethod
+    def _extract_text(data: dict) -> str:
+        # `candidates` может отсутствовать (служебный чанк, блокировка), `parts` тоже
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return ""
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        return "".join(part.get("text", "") for part in parts)
+
     def response(self, messages: list[Message], **kwargs) -> Message:
         """
         Get a synchronous response using raw HTTP POST request.
@@ -44,7 +72,16 @@ class CustomGeminiAIClient(AIClient):
         # - Parse response
         # - Print response to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        url = f"{self._endpoint}/{self._model_name}:generateContent"
+        headers, body = self._build_request(messages)
+        response = requests.post(url, json=body, headers=headers, timeout=60)
+        if response.status_code != 200:
+            raise Exception(f"HTTP status code: {response.status_code}, message: {response.text}")
+        text = self._extract_text(response.json())
+        if not text:
+            raise ValueError("No output text in response")
+        print(text)
+        return Message(Role.ASSISTANT, text)
 
     async def stream_response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -75,4 +112,21 @@ class CustomGeminiAIClient(AIClient):
         # - Parse response
         # - Print chunks to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        url = f"{self._endpoint}/{self._model_name}:streamGenerateContent?alt=sse"
+        headers, body = self._build_request(messages)
+        contents = []
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, json=body, headers=headers) as response:
+                if response.status != 200:
+                    raise Exception(f"HTTP status code: {response.status}, message: {await response.text()}")
+                # SSE: строки `data: {json}`, структура как у обычного ответа; маркера конца нет
+                async for raw_line in response.content:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    text = self._extract_text(json.loads(line[len("data:"):].strip()))
+                    if text:
+                        print(text, end="", flush=True)
+                        contents.append(text)
+        print()
+        return Message(Role.ASSISTANT, "".join(contents))

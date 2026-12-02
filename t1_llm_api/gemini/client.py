@@ -31,7 +31,24 @@ class GeminiAIClient(AIClient):
         #TODO:
         # Call to __init__ of super class
         # Add genai.Client https://ai.google.dev/gemini-api/docs/text-generation#python_4
-        raise NotImplementedError
+        super().__init__(
+            endpoint,
+            model_name,
+            api_key,
+            system_prompt
+        )
+        self._client = genai.Client(api_key=api_key)
+
+    @staticmethod
+    def _prepare_contents(messages: list[Message]) -> list[types.Content]:
+        # Gemini: роль ассистента называется "model", текст лежит в parts
+        return [
+            types.Content(
+                role="model" if m.role == Role.ASSISTANT else "user",
+                parts=[types.Part(text=m.content)],
+            )
+            for m in messages
+        ]
 
     def response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -53,7 +70,14 @@ class GeminiAIClient(AIClient):
         # - Call client
         # - Print response to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        response = self._client.models.generate_content(
+            model=self._model_name,
+            contents=self._prepare_contents(messages),
+            config=types.GenerateContentConfig(system_instruction=self._system_prompt),
+        )
+        text = response.text
+        print(text)
+        return Message(Role.ASSISTANT, text)
 
     async def stream_response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -79,4 +103,16 @@ class GeminiAIClient(AIClient):
         # - Handle stream with chunks
         # - Print response to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        stream = await self._client.aio.models.generate_content_stream(
+            model=self._model_name,
+            contents=self._prepare_contents(messages),
+            config=types.GenerateContentConfig(system_instruction=self._system_prompt),
+        )
+        contents = []
+        async for message in stream:
+            text = message.text
+            if text:
+                print(text, end="", flush=True)
+                contents.append(text)
+        print()
+        return Message(Role.ASSISTANT, "".join(contents))
