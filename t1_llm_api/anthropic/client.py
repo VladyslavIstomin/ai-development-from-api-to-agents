@@ -35,7 +35,14 @@ class AnthropicAIClient(AIClient):
         # Useful links with request/response samples:
         #   - https://docs.anthropic.com/en/api/overview
         #   - https://docs.anthropic.com/en/api/messages
-        raise NotImplementedError
+        super().__init__(
+            endpoint,
+            model_name,
+            api_key,
+            system_prompt
+        )
+        self._client = Anthropic(api_key=api_key)
+        self._async_client = AsyncAnthropic(api_key=api_key)
 
     def response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -58,7 +65,15 @@ class AnthropicAIClient(AIClient):
         # - Call client
         # - Print response to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        response = self._client.messages.create(
+            model=self._model_name,
+            system=self._system_prompt,
+            messages=[m.to_dict() for m in messages],
+            max_tokens=kwargs.get('max_tokens', 1024)
+        )
+        text = "".join(block.text for block in response.content if block.type == "text")
+        print(text)
+        return Message(Role.ASSISTANT, text)
 
     async def stream_response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -84,4 +99,15 @@ class AnthropicAIClient(AIClient):
         # - Handle stream with chunks
         # - Print response to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        async with self._async_client.messages.stream(
+                model=self._model_name,
+                system=self._system_prompt,
+                messages=[m.to_dict() for m in messages],
+                max_tokens=kwargs.get('max_tokens', 1024),
+        ) as stream:
+            contents = []
+            async for delta in stream.text_stream:
+                print(delta, end="", flush=True)
+                contents.append(delta)
+            print()
+            return Message(Role.ASSISTANT, "".join(contents))

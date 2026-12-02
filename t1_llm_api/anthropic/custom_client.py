@@ -44,7 +44,25 @@ class CustomAnthropicAIClient(AIClient):
         # - Parse response
         # - Print response to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        headers = {"Content-Type": "application/json", "x-api-key": self._api_key, "anthropic-version": "2023-06-01"}
+        body = {
+            "model": self._model_name,
+            "max_tokens": kwargs.get("max_tokens", 1024),
+            "system": self._system_prompt,
+            "messages": [m.to_dict() for m in messages],
+        }
+        response = requests.post(self._endpoint, json=body, headers=headers)
+        if response.status_code != 200:
+            raise Exception(f"HTTP status code: {response.status_code}, message: {response.text}")
+        result = response.json()
+        text = ""
+        for block in result.get("content", []):
+            if block.get("type") == "text":
+                text += block.get("text", "")
+        if not text:
+            raise ValueError("No output text in response")
+        print(text)
+        return Message(Role.ASSISTANT, text)
 
     async def stream_response(self, messages: list[Message], **kwargs) -> Message:
         """
@@ -75,5 +93,34 @@ class CustomAnthropicAIClient(AIClient):
         # - Parse response
         # - Print chunks to console
         # - Return ASSISTANT message
-        raise NotImplementedError
+        headers = {"Content-Type": "application/json", "x-api-key": self._api_key, "anthropic-version": "2023-06-01"}
+        body = {
+            "model": self._model_name,
+            "max_tokens": kwargs.get("max_tokens", 1024),
+            "system": self._system_prompt,
+            "messages": [m.to_dict() for m in messages],
+            "stream": True,
+        }
+        contents = []
+        async with aiohttp.ClientSession() as session:
+            async with session.post(self._endpoint, json=body, headers=headers) as response:
+                if response.status != 200:
+                    raise Exception(f"HTTP status code: {response.status}, message: {await response.text()}")
+                async for raw_line in response.content:
+                    line = raw_line.decode("utf-8").strip()
+                    if not line.startswith("data:"):
+                        continue
+                    event = json.loads(line[len("data:"):].strip())
+                    event_type = event.get("type")
+                    if event_type == "content_block_delta":
+                        delta = event.get("delta")
+                        if delta and delta.get("type") == "text_delta":
+                            print(delta.get("text"), end="", flush=True)
+                            contents.append(delta.get("text"))
+                    elif event_type == "message_stop":
+                        break
+                    elif event_type == "error":
+                        raise Exception(f"Stream error: {event}")
+        print()
+        return Message(Role.ASSISTANT, "".join(contents))
 
