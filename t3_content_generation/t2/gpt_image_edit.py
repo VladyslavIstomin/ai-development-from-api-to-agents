@@ -1,5 +1,6 @@
 import base64
 from datetime import datetime
+from pathlib import Path
 
 import requests
 
@@ -34,3 +35,28 @@ from commons.constants import OPENAI_API_KEY, OPENAI_HOST
 #   - Use /v1/images/edits endpoint
 #   - The request must be 'multipart/form-data' (NOT json) — pass the image as a file and the prompt/model as form fields
 #   - The edited image will be returned in base64 format
+
+headers = {
+    "Authorization": f"Bearer {OPENAI_API_KEY}"
+}
+
+logo_path = Path(__file__).parent / "logo.png"
+
+with open(logo_path, "rb") as f:
+    response = requests.post(
+        OPENAI_HOST + "/v1/images/edits",
+        headers=headers,
+        data = {
+            "model": "gpt-image-2",
+            "prompt": "Make the logo look like gold"
+        },
+        files = {"image": ("logo.png", f, "image/png")}
+    )
+    if response.status_code != 200:
+        raise Exception(f"HTTP status {response.status_code}")
+    data = response.json()
+
+    image_bytes = base64.b64decode(data["data"][0]["b64_json"])
+    out = Path(__file__).parent / f"logo_edited_{datetime.now().strftime('%Y%m%d-%H%M%S')}.png"
+    out.write_bytes(image_bytes)
+    print(out)
