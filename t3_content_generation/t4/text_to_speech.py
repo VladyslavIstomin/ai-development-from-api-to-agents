@@ -1,5 +1,6 @@
 import json
 from datetime import datetime
+from pathlib import Path
 
 import requests
 
@@ -42,5 +43,29 @@ class Voice:
 # Hints:
 #   - Use /v1/audio/speech endpoint
 #   - Use gpt-4o-mini-tts model
+headers = {
+    "Content-Type": "application/json",
+    "Authorization": f"Bearer {OPENAI_API_KEY}"
+}
 
+body = {
+    "model": "gpt-4o-mini-tts",
+    "input": "Why can't we say that black is white?",
+    "voice": Voice.coral,
+    "instructions": "Speak with polite and positive tone"
+}
+
+response = requests.post(
+    url=OPENAI_HOST + "/v1/audio/speech",
+    headers=headers,
+    json=body
+)
+
+if response.status_code != 200:
+    raise Exception(f"HTTP status {response.status_code}")
+
+filename = Path(__file__).parent / f"speech_{datetime.now().strftime('%Y%m%d-%H%M%S')}.mp3"
+with open(filename, "wb") as f:
+    f.write(response.content)
+print(filename)
 
