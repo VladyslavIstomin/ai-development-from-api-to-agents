@@ -1,4 +1,5 @@
 from enum import StrEnum
+from pathlib import Path
 
 import psycopg2
 from psycopg2.extras import RealDictCursor
@@ -29,6 +30,27 @@ class TextProcessor:
             password=self.db_config['password']
         )
 
+    def _truncate_table(self):
+        conn = self._get_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute('TRUNCATE TABLE vectors')
+            conn.commit()
+        finally:
+            conn.close()
+
+    def _save_chunk(self, document_name: str, text: str, embedding: list[float]):
+        conn = self._get_connection()
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "INSERT INTO vectors (document_name, text, embedding) VALUES (%s, %s, %s::vector)",
+                    (document_name, text, str(embedding)),
+                )
+            conn.commit()
+        finally:
+            conn.close()
+
     #TODO:
     # provide method `process_text_file` that will:
     #   - apply file name, chunk size, overlap, dimensions and bool of the table should be truncated
@@ -38,6 +60,25 @@ class TextProcessor:
     #   - save (insert) embeddings and chunks to DB
     #       hint 1: embeddings should be saved as string list
     #       hint 2: embeddings string list should be casted to vector ({embeddings}::vector)
+    def process_text_file(
+            self,
+            file_name: str,
+            chunk_size: int,
+            overlap: int,
+            dimensions: int,
+            truncate: bool = False,
+    ):
+        if truncate:
+            self._truncate_table()
+
+        with open(file_name, "r", encoding="utf-8") as f:
+            text = f.read()
+
+        chunks = chunk_text(text, chunk_size, overlap)
+        embeddings = self.embeddings_client.get_embeddings(chunks, dimensions)
+
+        for i, chunk in enumerate(chunks):
+            self._save_chunk(Path(file_name).name, chunk, embeddings[i])
 
 
     #TODO:
@@ -50,6 +91,36 @@ class TextProcessor:
     #     hint 3: You need to extract `text` from `vectors` table
     #     hint 4: You need to filter distance in WHERE clause
     #     hint 5: To get top k use `limit`
+    def search(
+            self,
+            search_mode: SearchMode,
+            user_request: str,
+            top_k: int,
+            min_score: float,
+            dimensions: int
+    ) -> list[str]:
+        embedding = self.embeddings_client.get_embeddings(user_request, dimensions)[0]
+        vector = str(embedding)
+        operator = "<=>" if search_mode == SearchMode.COSINE_DISTANCE else "<->"
+
+        query = f"""
+            SELECT text, embedding {operator} %s::vector AS distance
+            FROM vectors
+            WHERE embedding {operator} %s::vector <= %s
+            ORDER BY distance
+            LIMIT %s
+        """
+        conn = self._get_connection()
+        try:
+            with conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute(query, (vector, vector, min_score, top_k))
+                rows = cur.fetchall()
+        finally:
+            conn.close()
+
+        for row in rows:
+            print(f"distance={row['distance']:.3f}")
+        return [row["text"] for row in rows]
 
 
 # SELECT text, embedding <->  '[0.23, -0.45, 0.67, ..., 0.12]'::vector AS distance

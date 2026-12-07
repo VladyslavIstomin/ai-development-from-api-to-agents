@@ -40,6 +40,17 @@ class EmbeddingsClient:
         # ---
         # Provide implementation that will generate embeddings for `inputs` list (don't forget about dimensions) with
         # Embedding model and return back a dict with indexed embeddings (key is index from input list and value vector list)
+        headers = {"Content-Type": "application/json", "Authorization": self._api_key}
+        body = {
+            "input": inputs,
+            "model": self._model_name,
+            "dimensions": dimensions,
+        }
+        response = requests.post(self._endpoint, json=body, headers=headers, timeout=60)
+        if response.status_code != 200:
+            raise Exception(f"HTTP {response.status_code}: {response.text}")
+        data = response.json()
+        return {item["index"]: item["embedding"] for item in data["data"]}
 
 
 # Hint:
