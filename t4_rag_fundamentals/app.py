@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 from langchain_community.document_loaders import TextLoader
 from langchain_community.vectorstores import FAISS
@@ -20,15 +21,28 @@ from commons.constants import OPENAI_API_KEY, OPENAI_EMBEDDINGS_MODEL, OPENAI_TE
 #   - Model must use only information from conversation
 #   - Strictly forbid to answer questions that are not in the conversation or not present in `RAG CONTEXT`
 _SYSTEM_PROMPT = """
-NEED_TO_IMPLEMENT
+You are a helpful assistant for the Microwave Oven DW 395 HCG user manual.
+
+Each user message consists of two blocks:
+- `##RAG CONTEXT`: fragments of the manual retrieved for the user's request
+- `##USER QUESTION`: the user's actual question
+
+Rules:
+- Answer ONLY using information from the RAG CONTEXT and the conversation.
+- If the answer is not present in the RAG CONTEXT, do not answer from your own knowledge.
+  Reply that you can only help with questions covered by the microwave manual.
+- Never answer questions unrelated to the microwave manual.
 """
 
-_USER_PROMPT = """##RAG CONTEXT:
+INDEX_DIR = str(Path(__file__).parent / "microwave_faiss_index")
+
+_USER_PROMPT = """
+##RAG CONTEXT:
 {context}
 
-
 ##USER QUESTION:
-{query}"""
+{query}
+"""
 
 
 class MicrowaveRAG:
@@ -50,7 +64,16 @@ class MicrowaveRAG:
         # - If yes, load the index from disk using FAISS.load_local()
         # - If no, call _create_new_index() to build and save a fresh index
         # - Return the vectorstore
-        raise NotImplementedError
+        print("🔄 Initializing Microwave Manual RAG System...")
+        if os.path.exists(INDEX_DIR):
+            vectorstore = FAISS.load_local(
+                INDEX_DIR,
+                self.embeddings,
+                allow_dangerous_deserialization=True
+            )
+        else:
+            vectorstore = self._create_new_index()
+        return vectorstore
 
     def _create_new_index(self) -> VectorStore:
         """
@@ -65,7 +88,19 @@ class MicrowaveRAG:
         # - Create a FAISS vectorstore from chunks and self.embeddings using FAISS.from_documents()
         # - Save the index locally using vectorstore.save_local("microwave_faiss_index")
         # - Return the vectorstore
-        raise NotImplementedError
+        loader = TextLoader(file_path=Path(__file__).parent / "microwave_manual.txt", encoding="utf-8")
+        documents = loader.load()
+
+        splitter = RecursiveCharacterTextSplitter(
+            chunk_size=300,
+            chunk_overlap=50,
+            separators=["\n\n", "\n", "."]
+        )
+        chunks = splitter.split_documents(documents)
+
+        vectorstore = FAISS.from_documents(chunks, self.embeddings)
+        vectorstore.save_local(INDEX_DIR)
+        return vectorstore
 
     def retrieve_context(self, query: str, k: int = 4, score=0.3):
         """
@@ -79,7 +114,16 @@ class MicrowaveRAG:
         # - Search the vectorstore using similarity_search_with_relevance_scores() with k and score_threshold parameters
         # - Iterate over results, collect each doc's page_content, and print its relevance score
         # - Return all collected chunks joined with "\n\n" as a single context string
-        raise NotImplementedError
+        results = self.vectorstore.similarity_search_with_relevance_scores(
+            query,
+            k=k,
+            score_threshold=score,
+        )
+        context_parts = []
+        for doc, relevance in results:
+            context_parts.append(doc.page_content)
+            print(f"Score: {relevance:.3f}")
+        return "\n\n".join(context_parts)
 
     def augment_prompt(self, query: str, context: str):
         """
@@ -94,7 +138,12 @@ class MicrowaveRAG:
         # - Format _USER_PROMPT template substituting {context} and {query}
         # - Print the resulting augmented prompt
         # - Return the formatted string
-        raise NotImplementedError
+        augmented = _USER_PROMPT.format(
+            context=context,
+            query=query,
+        )
+        print(augmented)
+        return augmented
 
     def generate_answer(self, augmented_prompt: str):
         """
@@ -109,7 +158,13 @@ class MicrowaveRAG:
         # - Invoke self.llm_client with the messages list
         # - Print the response content
         # - Return the response content string
-        raise NotImplementedError
+        messages = [
+            SystemMessage(content=_SYSTEM_PROMPT),
+            HumanMessage(content=augmented_prompt)
+        ]
+        response = self.llm_client.invoke(messages)
+        print(response.content)
+        return response.content
 
 
 def main(rag: MicrowaveRAG):
@@ -120,7 +175,16 @@ def main(rag: MicrowaveRAG):
     #   - Step 1 (Retrieval):   call rag.retrieve_context() to fetch relevant chunks
     #   - Step 2 (Augmentation): call rag.augment_prompt() to build the prompt
     #   - Step 3 (Generation):  call rag.generate_answer() to get the LLM answer
-    raise NotImplementedError
+    print("🔥 Microwave Manual Assistant. Type 'exit' to quit.")
+    while True:
+        user_input = input("\n> ").strip()
+        if user_input.lower() == "exit":
+            break
+        if not user_input:
+            continue
+        context = rag.retrieve_context(user_input)
+        augmented = rag.augment_prompt(user_input, context)
+        rag.generate_answer(augmented)
 
 
 #TODO:
@@ -128,3 +192,16 @@ def main(rag: MicrowaveRAG):
 # - Create OpenAIEmbeddings with model=OPENAI_EMBEDDINGS_MODEL and api_key=OPENAI_API_KEY
 # - Create ChatOpenAI with temperature=0.0, reasoning_effort="none", model=OPENAI_TERRA_MODEL and api_key=OPENAI_API_KEY
 # - Wrap both in a MicrowaveRAG instance and pass it to main()
+if __name__ == "__main__":
+    main(MicrowaveRAG(
+        embeddings=OpenAIEmbeddings(
+            model=OPENAI_EMBEDDINGS_MODEL,
+            api_key=SecretStr(OPENAI_API_KEY)
+        ),
+        llm_client=ChatOpenAI(
+            temperature=0.0,
+            reasoning_effort="none",
+            model=OPENAI_TERRA_MODEL,
+            api_key=SecretStr(OPENAI_API_KEY)
+        )
+    ))
