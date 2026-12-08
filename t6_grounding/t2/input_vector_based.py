@@ -1,7 +1,9 @@
 import asyncio
 from typing import Any
 
+from httpx2 import query
 from langchain_community.vectorstores import FAISS
+from langchain_core import documents
 from langchain_core.documents import Document
 from langchain_openai import OpenAIEmbeddings
 from openai import OpenAI
@@ -14,13 +16,30 @@ from t6_grounding.user_service_client import UserServiceClient
 #   - The user message contains two sections: RAG CONTEXT and USER QUESTION
 #   - Answer ONLY based on the provided RAG CONTEXT and conversation history
 #   - If no relevant information exists in RAG CONTEXT, state that the question cannot be answered
-SYSTEM_PROMPT = None
+SYSTEM_PROMPT = """
+You are a helpful RAG-powered assistant.
+
+Each user message consists of two blocks:
+- `##RAG CONTEXT`: a list of users
+- `##USER QUESTION`: the user's actual question
+
+Rules:
+- Answer ONLY using information from the RAG CONTEXT and the conversation.
+- If the answer is not present in the RAG CONTEXT, do not answer from your own knowledge.
+- Never answer questions unrelated to the topic.
+"""
 
 #TODO:
 # Define USER_PROMPT template with two placeholders:
 #   - {context} - the retrieved user data
 #   - {query}   - the user's question
-USER_PROMPT = None
+USER_PROMPT = """
+##RAG CONTEXT:
+{context}
+
+##USER QUESTION:
+{query}
+"""
 
 
 def format_user_document(user: dict[str, Any]) -> str:
@@ -29,7 +48,10 @@ def format_user_document(user: dict[str, Any]) -> str:
     # - For each key-value pair in the user dict, add an indented "  key: value\n" line
     # - Add a blank line at the end
     # - Return the formatted string
-    raise NotImplementedError
+    result = "User:\n"
+    for key, value in user.items():
+        result += f"- {key}: {value}\n"
+    return result + "\n"
 
 
 class UserRAG:
@@ -49,7 +71,14 @@ class UserRAG:
         #   and assign the result to self.vectorstore
         # - Print "✅ Vectorstore is ready."
         # - Return self
-        raise NotImplementedError
+        print("🔎 Loading all users...")
+        users = UserServiceClient().get_all_users()
+        print(f"Formatting {len(users)} user documents...")
+        documents = [Document(page_content=format_user_document(u)) for u in users]
+        print(f"↗️ Creating embeddings and vectorstore for {len(documents)} documents...")
+        self.vectorstore = await self._create_vectorstore_with_batching(documents, batch_size=100)
+        print("✅ Vectorstore is ready.")
+        return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
         pass
@@ -64,7 +93,21 @@ class UserRAG:
         #   - Otherwise, call final_vectorstore.merge_from(batch_vectorstore) to combine them
         # - If final_vectorstore is still None after all batches, raise Exception("All batches failed to process")
         # - Return the final merged vectorstore
-        raise NotImplementedError
+        batches = [documents[i:i + batch_size] for i in range(0, len(documents), batch_size)]
+        tasks = [FAISS.afrom_documents(batch, self.embeddings) for batch in batches]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+
+        final = None
+        for r in results:
+            if isinstance(r, Exception):
+                continue
+            if final is None:
+                final = r
+            else:
+                final.merge_from(r)
+        if final is None:
+            raise Exception("All batches failed to process")
+        return final
 
     async def retrieve_context(self, query: str, k: int = 10, score: float = 0.1) -> str:
         print("Retrieving context...")
@@ -75,19 +118,38 @@ class UserRAG:
         #   - Print f"Retrieved (Score: {relevance_score:.3f}): {doc.page_content}"
         # - Print a separator line of 100 "=" characters followed by "\n"
         # - Return all context_parts joined with "\n\n"
-        raise NotImplementedError
+        results = self.vectorstore.similarity_search_with_relevance_scores(
+            query,
+            k=k,
+            score_threshold=score,
+        )
+        context_parts = []
+        for doc, relevance_score in results:
+            context_parts.append(doc.page_content)
+            print(f"Retrieved (Score: {relevance_score:.3f}): {doc.page_content}")
+        print("=" * 10 + "\n")
+        return "\n\n".join(context_parts)
 
     def augment_prompt(self, query: str, context: str) -> str:
         #TODO:
         # - Return USER_PROMPT formatted with context and query
-        raise NotImplementedError
+        return USER_PROMPT.format(context=context, query=query)
 
     def generate_answer(self, augmented_prompt: str) -> str:
         #TODO:
         # - Build a messages list with SYSTEM_PROMPT as system and augmented_prompt as user
         # - Call self._llm_client.chat.completions.create with model=OPENAI_LUNA_MODEL, temperature=0.0, reasoning_effort="none"
         # - Return the response content string (default to "" if None)
-        raise NotImplementedError
+        response = self._llm_client.chat.completions.create(
+            model=OPENAI_LUNA_MODEL,
+            temperature=0.0,
+            reasoning_effort="none",
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": augmented_prompt},
+            ]
+        )
+        return response.choices[0].message.content or "" if response.choices else ""
 
 
 async def main():
@@ -110,7 +172,10 @@ async def main():
             # - Call await rag.retrieve_context(user_question) and store in context
             # - Call rag.augment_prompt(user_question, context) and store in augmented_prompt
             # - Call rag.generate_answer(augmented_prompt) and print the answer
-            raise NotImplementedError
+            context = await rag.retrieve_context(user_question)
+            augmented_prompt = rag.augment_prompt(user_question, context)
+            print(rag.generate_answer(augmented_prompt))
+
 
 
 asyncio.run(main())

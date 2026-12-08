@@ -14,7 +14,20 @@ from t6_grounding.user_service_client import UserServiceClient
 #   - Map extracted values to the appropriate search fields
 #   - Only extract values that are clearly stated - do not infer or assume
 #   - Include examples: "Who is John?" → name: "John", "Find John Smith" → name: "John", surname: "Smith"
-QUERY_ANALYSIS_PROMPT = None
+QUERY_ANALYSIS_PROMPT = """
+You are a query analysis system. Extract search parameters from the user question.
+
+Available search fields: name, surname, email.
+
+Rules:
+- Extract only values that are explicitly stated. Do not infer or assume.
+- Map each value to the appropriate field.
+- If the question contains no values for these fields, return an empty list.
+
+Examples:
+- "Who is John?" -> name: "John"
+- "Find John Smith" -> name: "John", surname: "Smith"
+"""
 
 #TODO:
 # Define SYSTEM_PROMPT - instructs the LLM to act as a RAG-powered assistant:
@@ -22,13 +35,30 @@ QUERY_ANALYSIS_PROMPT = None
 #   - Answer ONLY based on the provided RAG CONTEXT and conversation history
 #   - If no relevant information exists in RAG CONTEXT, state that the question cannot be answered
 #   - Format user information clearly when presenting it
-SYSTEM_PROMPT = None
+SYSTEM_PROMPT = """
+You are a helpful RAG-powered assistant.
+
+Each user message consists of two blocks:
+- `##RAG CONTEXT`: a list of users
+- `##USER QUESTION`: the user's actual question
+
+Rules:
+- Answer ONLY using information from the RAG CONTEXT and the conversation.
+- If the answer is not present in the RAG CONTEXT, do not answer from your own knowledge.
+- Never answer questions unrelated to the topic.
+"""
 
 #TODO:
 # Define USER_PROMPT template with two placeholders:
 #   - {context} - the retrieved user data formatted as text
 #   - {query}   - the user's original question
-USER_PROMPT = None
+USER_PROMPT = """
+##RAG CONTEXT:
+{context}
+
+##USER QUESTION:
+{query}
+"""
 
 
 class SearchField(StrEnum):
@@ -66,7 +96,25 @@ def retrieve_context(user_question: str) -> list[dict[str, Any]]:
     #   - Print "Searching with parameters: {dict}"
     #   - Return user_client.search_users(**dict)
     # - If no parameters found, print "No specific search parameters found!" and return []
-    raise NotImplementedError
+    response = llm_client.beta.chat.completions.parse(
+        model=OPENAI_LUNA_MODEL,
+        temperature=0.0,
+        reasoning_effort="none",
+        messages=[
+            {"role": "system", "content": QUERY_ANALYSIS_PROMPT},
+            {"role": "user", "content": user_question},
+        ],
+        response_format=SearchRequests,
+    )
+    params = response.choices[0].message.parsed.search_request_parameters
+
+    if not params:
+        print('No specific search parameters found!')
+        return []
+
+    search = {item.search_field.value: item.search_value for item in params}
+    print(f"Searching with parameters: {search}")
+    return user_client.search_users(**search)
 
 
 def augment_prompt(user_question: str, context: list[dict[str, Any]]) -> str:
@@ -75,7 +123,13 @@ def augment_prompt(user_question: str, context: list[dict[str, Any]]) -> str:
     # - Insert the formatted string into USER_PROMPT using .format(context=..., query=user_question)
     # - Print the augmented prompt
     # - Return the augmented prompt string
-    raise NotImplementedError
+    result = ""
+    for user in context:
+        result += "User:\n"
+        for key, value in user.items():
+            result += f" - {key}: {value}\n"
+        result += "\n"
+    return USER_PROMPT.format(context=result, query=user_question)
 
 
 def generate_answer(augmented_prompt: str) -> str:
@@ -83,7 +137,16 @@ def generate_answer(augmented_prompt: str) -> str:
     # - Build a messages list with SYSTEM_PROMPT as system and augmented_prompt as user
     # - Call llm_client.chat.completions.create with model=OPENAI_LUNA_MODEL, temperature=0.0, reasoning_effort="none"
     # - Return the response content string (default to "" if None)
-    raise NotImplementedError
+    response = llm_client.chat.completions.create(
+        model=OPENAI_LUNA_MODEL,
+        temperature=0.0,
+        reasoning_effort="none",
+        messages=[
+            {"role": "system", "content": SYSTEM_PROMPT},
+            {"role": "user", "content": augmented_prompt},
+        ]
+    )
+    return response.choices[0].message.content or "" if response.choices else ""
 
 
 def main():
@@ -108,7 +171,16 @@ def main():
             #   - Print "\n--- Generating answer ---"
             #   - Call generate_answer(augmented_prompt), print "\nAnswer: {answer}\n"
             # - Otherwise: print "\n--- No relevant information found ---"
-            raise NotImplementedError
+            print("\n--- Retrieving context ---")
+            context = retrieve_context(user_question)
+            if context:
+                print("\n--- Augmenting prompt ---")
+                augmented_prompt = augment_prompt(user_question, context)
+                print("\n--- Generating answer ---")
+                answer = generate_answer(augmented_prompt)
+                print(f"\nAnswer: {answer}\n")
+            else:
+                print("\n--- No relevant information found ---")
 
 
 if __name__ == "__main__":
