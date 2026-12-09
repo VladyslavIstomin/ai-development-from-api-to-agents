@@ -1,4 +1,5 @@
 import asyncio
+import json
 from typing import Any, Optional
 
 from langchain_chroma import Chroma
@@ -7,7 +8,7 @@ from langchain_openai import OpenAIEmbeddings
 from openai import OpenAI
 from pydantic import BaseModel, Field
 
-from commons.constants import OPENAI_API_KEY
+from commons.constants import OPENAI_API_KEY, OPENAI_EMBEDDINGS_MODEL, OPENAI_LUNA_MODEL
 from t6_grounding.user_service_client import UserServiceClient
 
 #TODO: Info about app:
@@ -48,3 +49,137 @@ from t6_grounding.user_service_client import UserServiceClient
 # TASK:
 # Implement such application as described on the `flow.png` with adaptive vector based grounding and 'lite' version of
 # output grounding (verification that such user exist and fetch full user info)
+
+class HobbyUsers(BaseModel):
+    hobby: str = Field(description="Hobby name, e.g. 'hiking'")
+    user_ids: list[int] = Field(description="List of user ids associated with this hobby")
+
+class HobbyGroups(BaseModel):
+    groups: list[HobbyUsers] = Field(default_factory=list)
+
+SYSTEM_PROMPT = """
+You are a hobby extraction assistant (Named Entity Extraction).
+The user message has two blocks: `##RAG CONTEXT` (user ids with their `about_me`) and `##USER QUESTION`.
+
+Instructions:
+- Find hobbies in `about_me` that are relevant to the question.
+- Group user ids by hobby. Use short lowercase English hobby names.
+- Use ONLY ids present in the context. Never invent ids.
+- Do not return any other user data.
+- If nothing is relevant, return an empty list.
+"""
+
+USER_PROMPT = """
+##RAG CONTEXT:
+{context}
+
+##USER QUESTION:
+{query}
+"""
+
+# Document(
+#     page_content=user["about_me"],
+#     id=user["id"],
+# )
+
+class HobbiesWizard():
+    def __init__(self):
+        self.vectorstore = Chroma(
+            collection_name="users_about_me",
+            embedding_function=OpenAIEmbeddings(
+                api_key=OPENAI_API_KEY,
+                model=OPENAI_EMBEDDINGS_MODEL
+            )
+        )
+        self.user_client = UserServiceClient()
+        self.llm_client = OpenAI(api_key=OPENAI_API_KEY)
+
+    async def setup(self):
+        await self._sync_vectorstore()
+
+    async def _add_users(self, users):
+        docs = [Document(page_content=u["about_me"], id=str(u["id"])) for u in users if u.get("about_me")]
+        batches = [docs[i:i + 100] for i in range(0, len(docs), 100)]
+        tasks = [self.vectorstore.aadd_documents(b) for b in batches]
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        for r in results:
+            if isinstance(r, Exception):
+                print(f"Batch failed: {r}")
+        return results
+
+    async def _sync_vectorstore(self):
+        users = self.user_client.get_all_users()
+        service_ids = {str(u["id"]) for u in users}
+        stored_ids = set(self.vectorstore.get()["ids"])
+
+        new_ids = service_ids - stored_ids
+        removed_ids = stored_ids - service_ids
+
+        if removed_ids:
+            self.vectorstore.delete(ids=list(removed_ids))
+        if new_ids:
+            await self._add_users([u for u in users if str(u["id"]) in new_ids])
+        print((f"Synced: +{len(new_ids)} added, -{len(removed_ids)} removed"))
+
+    async def retrieve(self, query: str, k: int = 30) -> str:
+        await self._sync_vectorstore()
+        print("Retrieving context...")
+        docs = self.vectorstore.similarity_search(query=query, k=k)
+        context_parts = []
+        for doc in docs:
+            # The LLM must see the id, otherwise it cannot return it
+            context_parts.append(f"id: {doc.id}\nabout_me: {doc.page_content}")
+            print(f"Retrieved (id={doc.id}): {doc.page_content}")
+        print("=" * 100 + "\n")
+        return "\n\n".join(context_parts)
+
+    def augment_prompt(self, context: str, query:str):
+        return USER_PROMPT.format(context=context, query=query)
+
+    def generate(self, context: str, query: str):
+        response = self.llm_client.beta.chat.completions.parse(
+            model=OPENAI_LUNA_MODEL,
+            temperature=0.0,
+            reasoning_effort="none",
+            messages=[
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": self.augment_prompt(context, query)}
+            ],
+            response_format=HobbyGroups
+        )
+        groups = response.choices[0].message.parsed.groups
+        return groups
+
+    async def _ground(self, groups: list[HobbyUsers]):
+        ids = {i for g in groups for i in g.user_ids}
+        get_users = [self.user_client.get_user(i) for i in ids]
+        results = await asyncio.gather(*get_users, return_exceptions=True)
+        users = {}
+        for i, r in zip(ids, results):
+            if isinstance(r, Exception):
+                print(f"Hallucinated or missing user id {i}: {r}")
+            else:
+                users[i] = r
+
+        output = {}
+        for g in groups:
+            found = [users[i] for i in g.user_ids if i in users]
+            if found:
+                output.setdefault(g.hobby, []).extend(found)
+
+        print(json.dumps(output, indent=2, ensure_ascii=False))
+
+async def main():
+    wizard = HobbiesWizard()
+    await wizard.setup()
+    while True:
+        user_question = input("> ").strip()
+        if user_question.lower() in ['quit', 'exit']:
+            break
+        context = await wizard.retrieve(user_question)
+        groups = wizard.generate(context, user_question)
+        await wizard._ground(groups)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
