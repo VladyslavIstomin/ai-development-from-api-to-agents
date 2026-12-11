@@ -1,3 +1,4 @@
+import sys
 from typing import Any, Optional
 
 import requests
@@ -58,7 +59,7 @@ class UserServiceClient:
 
         if response.status_code == 200:
             data = response.json()
-            print(f"Get {len(data)} users successfully")
+            print(f"Get {len(data)} users successfully", file=sys.stderr)  # stdout is the MCP stdio protocol channel
             return self.__users_to_string(data)
 
         raise Exception(f"HTTP {response.status_code}: {response.text}")
