@@ -42,7 +42,11 @@ class UmsMCPServer:
         # 1. Create UserServiceClient
         # 2. Create list of tools: GetUserByIdTool, SearchUsersTool, CreateUserTool, UpdateUserTool, DeleteUserTool
         # 3. Iterate trough list and add them to `self.tools` dict where key is tool name and value is tool itself
-        raise NotImplementedError()
+        user_client = UserServiceClient()
+        tools = [GetUserByIdTool(user_client), SearchUsersTool(user_client), CreateUserTool(user_client),
+                 UpdateUserTool(user_client), DeleteUserTool(user_client)]
+        for tool in tools:
+            self.tools[tool.name] = tool
 
     def _complete_result(self, result: dict[str, Any]) -> dict[str, Any]:
         """Every final result has `resultType: "complete"` and identifies the server in its `_meta`"""
@@ -69,7 +73,18 @@ class UmsMCPServer:
         #             data={"supported": self.supported_versions, "requested": protocol_version}
         #         )
         # 6. Return None
-        raise NotImplementedError()
+        meta = (request.params or {}).get("_meta") or {}
+        missing_keys = [k for k in (PROTOCOL_VERSION_META_KEY, CLIENT_CAPABILITIES_META_KEY) if k not in meta]
+        if missing_keys:
+            return MCPResponse(id=request.id, error=ErrorResponse(
+                code=-32602, message=f"params._meta is missing required key(s): {', '.join(missing_keys)}"))
+
+        protocol_version = meta[PROTOCOL_VERSION_META_KEY]
+        if protocol_version not in self.supported_versions:
+            return MCPResponse(id=request.id, error=ErrorResponse(
+                code=UNSUPPORTED_PROTOCOL_VERSION_ERROR_CODE, message="Unsupported protocol version",
+                data={"supported": self.supported_versions, "requested": protocol_version}))
+        return None
 
     def handle_legacy_initialize(self, request: MCPRequest) -> MCPResponse:
         """Legacy clients (2025-11-25 and earlier) start with `initialize`. Tell them which versions we support"""
@@ -102,7 +117,11 @@ class UmsMCPServer:
         #         )
         #    `ttlMs` and `cacheScope` are caching hints, they are required for server/discover and list results
         # 2. Return created MCP response
-        raise NotImplementedError()
+        return MCPResponse(id=request.id, result=self._complete_result({
+            "supportedVersions": self.supported_versions,
+            "capabilities": {"tools": {"listChanged": False}},
+            "instructions": "Users Management Service tools: search, get, create, update and delete users.",
+            "ttlMs": 3600000, "cacheScope": "public"}))
 
     def handle_tools_list(self, request: MCPRequest) -> MCPResponse:
         """Handle tools/list request"""
@@ -112,7 +131,11 @@ class UmsMCPServer:
         #       - id=request.id
         #       - result=self._complete_result({"tools": tools_list, "ttlMs": 300000, "cacheScope": "public"})
         # 3. Return created MCP response
-        raise NotImplementedError()
+        tools_list = [tool.to_mcp_tool() for tool in self.tools.values()]
+        return MCPResponse(
+            id=request.id,
+            result=self._complete_result({"tools": tools_list, "ttlMs": 300000, "cacheScope": "public"})
+        )
 
     async def handle_tools_call(self, request: MCPRequest) -> MCPResponse:
         """Handle tools/call request with proper MCP-compliant response format"""
@@ -133,4 +156,18 @@ class UmsMCPServer:
         # 6. Handle exceptions by returning MCPResponse with:
         #       - id=request.id
         #       - result=self._complete_result({"content": [{"type": "text", "text": f"Tool execution error: {str(tool_error)}"}], "isError": True})
-        raise NotImplementedError()
+        params = request.params or {}
+        tool_name = params.get("name")
+        arguments = params.get("arguments", {})
+        if not tool_name:
+            return MCPResponse(id=request.id,
+                               error=ErrorResponse(code=-32602, message="Missing required parameter: name"))
+        if tool_name not in self.tools:
+            return MCPResponse(id=request.id, error=ErrorResponse(code=-32602, message=f"Unknown tool: {tool_name}"))
+        try:
+            result_text = await self.tools[tool_name].execute(arguments)
+            return MCPResponse(id=request.id, result=self._complete_result(
+                {"content": [{"type": "text", "text": result_text}], "isError": False}))
+        except Exception as tool_error:
+            return MCPResponse(id=request.id, result=self._complete_result(
+                {"content": [{"type": "text", "text": f"Tool execution error: {str(tool_error)}"}], "isError": True}))

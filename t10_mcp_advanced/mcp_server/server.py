@@ -8,7 +8,7 @@ from fastapi import FastAPI, Header
 from fastapi.responses import Response
 from fastapi.responses import StreamingResponse
 
-from models.request import MCPRequest
+from t10_mcp_advanced.mcp_server.models.request import MCPRequest
 from t10_mcp_advanced.mcp_server.models.response import MCPResponse, ErrorResponse
 from t10_mcp_advanced.mcp_server.ums_mcp_server import UmsMCPServer, PROTOCOL_VERSION_META_KEY
 
@@ -40,7 +40,11 @@ def _validate_accept_header(accept_header: Optional[str]) -> bool:
     # 3. Check if any type in `accept_types` contains 'application/json' and assign to `has_json`
     # 4. Check if any type in `accept_types` contains 'text/event-stream' and assign to `has_sse`
     # 5. Return `has_json and has_sse`
-    raise NotImplementedError()
+    if not accept_header:
+        return False
+    accept_types = [t.strip().lower() for t in accept_header.split(",")]
+    return (any("application/json" in t for t in accept_types)
+            and any("text/event-stream" in t for t in accept_types))
 
 
 def _decode_header_value(value: str) -> str:
@@ -71,7 +75,20 @@ def _validate_request_headers(
     #       - If `header_name != body_name` return
     #         f"{MCP_NAME_HEADER} header value '{header_name}' does not match body value '{body_name}'"
     # 5. Return None
-    raise NotImplementedError()
+    body_protocol_version = request.params["_meta"][PROTOCOL_VERSION_META_KEY]
+    if protocol_version != body_protocol_version:
+        return f"{MCP_PROTOCOL_VERSION_HEADER} header value '{protocol_version}' does not match body value '{body_protocol_version}'"
+    if mcp_method != request.method:
+        return f"{MCP_METHOD_HEADER} header value '{mcp_method}' does not match body value '{request.method}'"
+    if request.method == "tools/call":
+        body_name = request.params.get("name")
+        try:
+            header_name = _decode_header_value(mcp_name) if mcp_name else None
+        except ValueError:
+            return f"{MCP_NAME_HEADER} header value '{mcp_name}' is not valid base64"
+        if header_name != body_name:
+            return f"{MCP_NAME_HEADER} header value '{header_name}' does not match body value '{body_name}'"
+    return None
 
 
 def _json_error_response(status_code: int, mcp_response: MCPResponse) -> Response:
@@ -89,7 +106,9 @@ async def _create_sse_stream(messages: list):
     # 2. For each message, create `event_data` string in format:
     #    f"event: message\ndata: {json.dumps(message.model_dump(exclude_none=True))}\n\n"
     # 3. Yield `event_data.encode('utf-8')`
-    raise NotImplementedError()
+    for message in messages:
+        event_data = f"event: message\ndata: {json.dumps(message.model_dump(exclude_none=True))}\n\n"
+        yield event_data.encode("utf-8")
 
 
 @app.post("/mcp")
@@ -133,12 +152,44 @@ async def handle_mcp_request(
     #       - content=_create_sse_stream([mcp_response])
     #       - media_type="text/event-stream"
     #       - headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
-    raise NotImplementedError()
+    if not _validate_origin(origin):
+        return _json_error_response(
+            mcp_response=MCPResponse(error=ErrorResponse(code=-32600, message=f"Origin '{origin}' is not allowed")),
+            status_code = 403
+        )
+    if not _validate_accept_header(accept):
+        return _json_error_response(
+            status_code=406,
+            mcp_response=MCPResponse(id=request.id, error=ErrorResponse(code=-32600, message="Client must accept both application/json and text/event-stream"))
+        )
+    if request.id is None:
+        return Response(status_code=202)
+    if request.method == "initialize":
+        return _json_error_response(status_code=400, mcp_response=mcp_server.handle_legacy_initialize(request))
+    if error_response := mcp_server.validate_request_meta(request):
+        return _json_error_response(status_code=400, mcp_response=error_response)
+    if mismatch := _validate_request_headers(request, protocol_version, mcp_method, mcp_name):
+        return _json_error_response(status_code=400, mcp_response=MCPResponse(id=request.id, error=ErrorResponse(code=HEADER_MISMATCH_ERROR_CODE, message=mismatch)))
+
+    if mcp_method == "server/discover":
+        mcp_response = mcp_server.handle_discover(request)
+    elif mcp_method == "tools/list":
+        mcp_response = mcp_server.handle_tools_list(request)
+    elif mcp_method == "tools/call":
+        mcp_response = await mcp_server.handle_tools_call(request)
+    else:
+        return _json_error_response(status_code=404, mcp_response=MCPResponse(id=request.id, error=ErrorResponse(code=-32601, message=f"Method '{request.method}' not found")))
+
+    return StreamingResponse(
+        content=_create_sse_stream([mcp_response]),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
+    )
 
 
 if __name__ == "__main__":
     uvicorn.run(
-        "server:app",
+        "t10_mcp_advanced.mcp_server.server:app",
         host="0.0.0.0",
         port=8006,
         reload=True,
